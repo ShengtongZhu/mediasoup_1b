@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediaSoup AV1 L1T3 SFU</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            text-align: center;
+        }
+        .card {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            margin: 20px 0;
+            background-color: #f9f9f9;
+        }
+        .button {
+            display: inline-block;
+            padding: 15px 30px;
+            margin: 10px;
+            background-color: #007bff;
+            color: white;
+            text-decoration: none;
+            border-radius: 5px;
+            font-size: 16px;
+        }
+        .button:hover {
+            background-color: #0056b3;
+        }
+        .broadcaster { background-color: #28a745; }
+        .broadcaster:hover { background-color: #1e7e34; }
+        .receiver { background-color: #17a2b8; }
+        .receiver:hover { background-color: #117a8b; }
+    </style>
+</head>
+<body>
+    <h1>MediaSoup AV1 L1T3 SFU</h1>
+    <p>Scalable Video Coding with Selective Forwarding Unit</p>
+    
+    <div class="card">
+        <h2>🎥 Broadcaster</h2>
+        <p>Start broadcasting your video stream using AV1 L1T3 encoding</p>
+        <a href="/broadcaster.html" class="button broadcaster">Start Broadcasting</a>
+    </div>
+    
+    <div class="card">
+        <h2>📺 Receiver</h2>
+        <p>Join as a viewer to receive the AV1 stream with adaptive layer selection</p>
+        <a href="/receiver.html" class="button receiver">Join as Viewer</a>
+    </div>
+    
+    <div class="card">
+        <h2>📊 System Information</h2>
+        <p><strong>Server IP:</strong> 192.168.80.65:3000</p>
+        <p><strong>Codec:</strong> AV1 with L1T3 Scalability Mode</p>
+        <p><strong>Layers:</strong> 1 Spatial Layer, 3 Temporal Layers</p>
+        <p><strong>Adaptive Selection:</strong> SFU automatically selects optimal layer per receiver</p>
+    </div>
+</body>
+</html>

@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AV1 Broadcaster</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .container {
+            text-align: center;
+        }
+        video {
+            width: 100%;
+            max-width: 640px;
+            height: auto;
+            border: 2px solid #333;
+            margin: 20px 0;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 10px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 10px;
+            border-radius: 5px;
+        }
+        .connected { background-color: #d4edda; }
+        .disconnected { background-color: #f8d7da; }
+        .stats {
+            text-align: left;
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 20px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>AV1 L1T3 Broadcaster</h1>
+        
+        <div id="status" class="status disconnected">
+            Status: Disconnected
+        </div>
+        
+        <video id="localVideo" autoplay muted playsinline></video>
+        
+        <div>
+            <button id="startBtn">Start Broadcasting</button>
+            <button id="stopBtn" disabled>Stop Broadcasting</button>
+        </div>
+        
+        <div class="stats">
+            <h3>Broadcasting Stats</h3>
+            <div id="stats">No stats available</div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io('http://192.168.80.65:3000');
+        const localVideo = document.getElementById('localVideo');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const statusDiv = document.getElementById('status');
+        const statsDiv = document.getElementById('stats');
+
+        let device;
+        let transport;
+        let producer;
+        let localStream;
+
+        // MediaSoup device setup
+        async function initializeDevice() {
+            try {
+                const response = await fetch('http://192.168.80.65:3000/api/router-capabilities');
+                const { rtpCapabilities } = await response.json();
+                
+                device = new mediasoupClient.Device();
+                await device.load({ routerRtpCapabilities: rtpCapabilities });
+                
+                console.log('Device initialized');
+            } catch (error) {
+                console.error('Error initializing device:', error);
+            }
+        }
+
+        // Get user media with AV1 preferences
+        async function getUserMedia() {
+            try {
+                const constraints = {
+                    video: {
+                        width: { ideal: 1280 },
+                        height: { ideal: 720 },
+                        frameRate: { ideal: 30 }
+                    },
+                    audio: true
+                };
+
+                localStream = await navigator.mediaDevices.getUserMedia(constraints);
+                localVideo.srcObject = localStream;
+                
+                console.log('Got user media');
+                return localStream;
+            } catch (error) {
+                console.error('Error getting user media:', error);
+                throw error;
+            }
+        }
+
+        // Start broadcasting
+        async function startBroadcasting() {
+            try {
+                updateStatus('Connecting...', false);
+                
+                if (!device) {
+                    await initializeDevice();
+                }
+
+                if (!localStream) {
+                    await getUserMedia();
+                }
+
+                // Join as broadcaster
+                const transportInfo = await new Promise((resolve, reject) => {
+                    socket.emit('join-as-broadcaster', (response) => {
+                        if (response.error) {
+                            reject(new Error(response.error));
+                        } else {
+                            resolve(response);
+                        }
+                    });
+                });
+
+                // Create send transport
+                transport = device.createSendTransport({
+                    id: transportInfo.id,
+                    iceParameters: transportInfo.iceParameters,
+                    iceCandidates: transportInfo.iceCandidates,
+                    dtlsParameters: transportInfo.dtlsParameters
+                });
+
+                transport.on('connect', async ({ dtlsParameters }, callback, errback) => {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            socket.emit('connect-transport', { dtlsParameters }, (response) => {
+                                if (response.error) {
+                                    reject(new Error(response.error));
+                                } else {
+                                    resolve();
+                                }
+                            });
+                        });
+                        callback();
+                    } catch (error) {
+                        errback(error);
+                    }
+                });
+
+                transport.on('produce', async (parameters, callback, errback) => {
+                    try {
+                        const response = await new Promise((resolve, reject) => {
+                            socket.emit('produce', {
+                                kind: parameters.kind,
+                                rtpParameters: parameters.rtpParameters
+                            }, (response) => {
+                                if (response.error) {
+                                    reject(new Error(response.error));
+                                } else {
+                                    resolve(response);
+                                }
+                            });
+                        });
+                        callback({ id: response.id });
+                    } catch (error) {
+                        errback(error);
+                    }
+                });
+
+                // Produce video with AV1 L1T3
+                const videoTrack = localStream.getVideoTracks()[0];
+                if (videoTrack) {
+                    producer = await transport.produce({
+                        track: videoTrack,
+                        encodings: [{
+                            scalabilityMode: 'L1T3',
+                            maxBitrate: 1000000
+                        }],
+                        codecOptions: {
+                            videoGoogleRtcpMux: true
+                        }
+                    });
+
+                    console.log('Video producer created:', producer.id);
+                }
+
+                // Produce audio
+                const audioTrack = localStream.getAudioTracks()[0];
+                if (audioTrack) {
+                    const audioProducer = await transport.produce({
+                        track: audioTrack
+                    });
+                    console.log('Audio producer created:', audioProducer.id);
+                }
+
+                updateStatus('Broadcasting (AV1 L1T3)', true);
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+
+                // Start stats monitoring
+                startStatsMonitoring();
+
+            } catch (error) {
+                console.error('Error starting broadcast:', error);
+                updateStatus('Error: ' + error.message, false);
+            }
+        }
+
+        // Stop broadcasting
+        function stopBroadcasting() {
+            if (producer) {
+                producer.close();
+                producer = null;
+            }
+
+            if (transport) {
+                transport.close();
+                transport = null;
+            }
+
+            if (localStream) {
+                localStream.getTracks().forEach(track => track.stop());
+                localStream = null;
+                localVideo.srcObject = null;
+            }
+
+            updateStatus('Disconnected', false);
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+
+            stopStatsMonitoring();
+        }
+
+        // Update status display
+        function updateStatus(message, connected) {
+            statusDiv.textContent = `Status: ${message}`;
+            statusDiv.className = `status ${connected ? 'connected' : 'disconnected'}`;
+        }
+
+        // Stats monitoring
+        let statsInterval;
+
+        function startStatsMonitoring() {
+            statsInterval = setInterval(async () => {
+                try {
+                    const response = await new Promise((resolve) => {
+                        socket.emit('get-stats', resolve);
+                    });
+
+                    if (response.stats && response.stats.producer) {
+                        displayStats(response.stats.producer);
+                    }
+                } catch (error) {
+                    console.error('Error getting stats:', error);
+                }
+            }, 2000);
+        }
+
+        function stopStatsMonitoring() {
+            if (statsInterval) {
+                clearInterval(statsInterval);
+                statsInterval = null;
+            }
+            statsDiv.innerHTML = 'No stats available';
+        }
+
+        function displayStats(stats) {
+            const videoStats = stats.find(s => s.type === 'outbound-rtp' && s.kind === 'video');
+            if (videoStats) {
+                statsDiv.innerHTML = `
+                    <strong>Video Stats:</strong><br>
+                    Bytes Sent: ${videoStats.bytesSent || 0}<br>
+                    Packets Sent: ${videoStats.packetsSent || 0}<br>
+                    Bitrate: ${Math.round((videoStats.bytesSent * 8) / 1000) || 0} kbps<br>
+                    Codec: AV1 L1T3<br>
+                    Scalability Mode: L1T3
+                `;
+            }
+        }
+
+        // Event listeners
+        startBtn.addEventListener('click', startBroadcasting);
+        stopBtn.addEventListener('click', stopBroadcasting);
+
+        // Socket events
+        socket.on('connect', () => {
+            console.log('Connected to server');
+        });
+
+        socket.on('disconnect', () => {
+            console.log('Disconnected from server');
+            updateStatus('Disconnected from server', false);
+        });
+
+        // Initialize on page load
+        window.addEventListener('load', () => {
+            console.log('Broadcaster page loaded');
+        });
+    </script>
+    <script src="https://unpkg.com/mediasoup-client@3/build/mediasoup-client.js"></script>
+</body>
+</html>

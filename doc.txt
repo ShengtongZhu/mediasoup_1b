@@ -1,0 +1,107 @@
+
+## Prerequisites
+
+- Node.js 16+ 
+- Modern browser with WebRTC support
+- Network access to IP 192.168.80.65
+
+## Installation
+
+1. **Install dependencies:**
+```bash
+chmod +x install.sh
+./install.sh
+```
+
+2. **Start the server:**
+```bash
+npm start
+```
+
+3. **Access the application:**
+   - Open browser to: `http://192.168.80.65:3000`
+   - Choose "Start Broadcasting" or "Join as Viewer"
+
+## Usage
+
+### Broadcasting
+1. Go to `http://192.168.80.65:3000/broadcaster.html`
+2. Click "Start Broadcasting"
+3. Allow camera/microphone access
+4. Your video will be encoded with AV1 L1T3
+
+### Receiving
+1. Go to `http://192.168.80.65:3000/receiver.html`
+2. Click "Join Stream"
+3. You'll receive the stream at a layer selected by the SFU
+
+## AV1 L1T3 Configuration
+
+The L1T3 scalability mode provides:
+- **Spatial Layers**: 1 (single resolution)
+- **Temporal Layers**: 3 (different frame rates)
+  - T0: Base layer (lowest frame rate)
+  - T1: Medium layer 
+  - T2: High layer (full frame rate)
+
+## API Endpoints
+
+- `GET /api/router-capabilities` - Get MediaSoup router capabilities
+- `GET /api/stats` - Get current server statistics
+
+## Configuration
+
+Key configuration in `server.js`:
+
+```javascript
+const config = {
+  listenIp: '192.168.80.65',
+  listenPort: 3000,
+  // ... MediaSoup configuration
+};
+```
+
+## Layer Selection Logic
+
+The SFU uses this logic to select layers:
+
+```javascript
+function selectLayerForReceiver(receiverId, receiverCapabilities) {
+  const receivers_count = receivers.size;
+  
+  if (receivers_count <= 2) {
+    return { spatialLayer: 0, temporalLayer: 2 }; // High quality
+  } else if (receivers_count <= 5) {
+    return { spatialLayer: 0, temporalLayer: 1 }; // Medium quality
+  } else {
+    return { spatialLayer: 0, temporalLayer: 0 }; // Base quality
+  }
+}
+```
+
+## Monitoring
+
+Both broadcaster and receiver pages show real-time statistics:
+- Bitrate (kbps)
+- Packets sent/received
+- Current layer information
+- Connection status
+
+## Troubleshooting
+
+1. **Browser Compatibility**: Ensure your browser supports AV1 codec
+2. **Network Issues**: Check firewall settings for ports 3000 and 10000-10100
+3. **Camera Access**: Make sure camera permissions are granted
+4. **IP Address**: Verify the server IP (192.168.80.65) is accessible
+
+## Development
+
+To modify the layer selection logic, edit the `selectLayerForReceiver` function in `server.js`. You can add factors like:
+- Network bandwidth estimation
+- CPU usage monitoring
+- Device capabilities
+- User preferences
+
+## License
+
+MIT License - Feel free to modify and distribute.

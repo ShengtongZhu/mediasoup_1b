@@ -1,0 +1,359 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AV1 Receiver</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        .container {
+            text-align: center;
+        }
+        video {
+            width: 100%;
+            max-width: 640px;
+            height: auto;
+            border: 2px solid #333;
+            margin: 20px 0;
+        }
+        button {
+            padding: 10px 20px;
+            margin: 10px;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        .status {
+            margin: 20px 0;
+            padding: 10px;
+            border-radius: 5px;
+        }
+        .connected { background-color: #d4edda; }
+        .disconnected { background-color: #f8d7da; }
+        .waiting { background-color: #fff3cd; }
+        .stats {
+            text-align: left;
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 5px;
+            margin: 20px 0;
+        }
+        .layer-info {
+            background-color: #e7f3ff;
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>AV1 L1T3 Receiver</h1>
+        
+        <div id="status" class="status disconnected">
+            Status: Disconnected
+        </div>
+        
+        <div id="layerInfo" class="layer-info" style="display: none;">
+            <strong>Receiving Layer:</strong> <span id="currentLayer">-</span>
+        </div>
+        
+        <video id="remoteVideo" autoplay playsinline></video>
+        
+        <div>
+            <button id="joinBtn">Join Stream</button>
+            <button id="leaveBtn" disabled>Leave Stream</button>
+        </div>
+        
+        <div class="stats">
+            <h3>Reception Stats</h3>
+            <div id="stats">No stats available</div>
+        </div>
+    </div>
+
+    <script src="/socket.io/socket.io.js"></script>
+    <script>
+        const socket = io('http://192.168.80.65:3000');
+        const remoteVideo = document.getElementById('remoteVideo');
+        const joinBtn = document.getElementById('joinBtn');
+        const leaveBtn = document.getElementById('leaveBtn');
+        const statusDiv = document.getElementById('status');
+        const statsDiv = document.getElementById('stats');
+        const layerInfoDiv = document.getElementById('layerInfo');
+        const currentLayerSpan = document.getElementById('currentLayer');
+
+        let device;
+        let transport;
+        let consumer;
+        let selectedLayer;
+
+        // MediaSoup device setup
+        async function initializeDevice() {
+            try {
+                const response = await fetch('http://192.168.80.65:3000/api/router-capabilities');
+                const { rtpCapabilities } = await response.json();
+                
+                device = new mediasoupClient.Device();
+                await device.load({ routerRtpCapabilities: rtpCapabilities });
+                
+                console.log('Device initialized');
+            } catch (error) {
+                console.error('Error initializing device:', error);
+            }
+        }
+
+        // Join stream
+        async function joinStream() {
+            try {
+                updateStatus('Connecting...', false);
+                
+                if (!device) {
+                    await initializeDevice();
+                }
+
+                // Join as receiver
+                const transportInfo = await new Promise((resolve, reject) => {
+                    socket.emit('join-as-receiver', (response) => {
+                        if (response.error) {
+                            reject(new Error(response.error));
+                        } else {
+                            resolve(response);
+                        }
+                    });
+                });
+
+                // Create receive transport
+                transport = device.createRecvTransport({
+                    id: transportInfo.id,
+                    iceParameters: transportInfo.iceParameters,
+                    iceCandidates: transportInfo.iceCandidates,
+                    dtlsParameters: transportInfo.dtlsParameters
+                });
+
+                transport.on('connect', async ({ dtlsParameters }, callback, errback) => {
+                    try {
+                        await new Promise((resolve, reject) => {
+                            socket.emit('connect-transport', { dtlsParameters }, (response) => {
+                                if (response.error) {
+                                    reject(new Error(response.error));
+                                } else {
+                                    resolve();
+                                }
+                            });
+                        });
+                        callback();
+                    } catch (error) {
+                        errback(error);
+                    }
+                });
+
+                updateStatus('Waiting for stream...', false);
+                joinBtn.disabled = true;
+                leaveBtn.disabled = false;
+
+            } catch (error) {
+                console.error('Error joining stream:', error);
+                updateStatus('Error: ' + error.message, false);
+            }
+        }
+
+        // Consume stream
+        async function consumeStream() {
+            try {
+                const consumerInfo = await new Promise((resolve, reject) => {
+                    socket.emit('consume', {
+                        rtpCapabilities: device.rtpCapabilities
+                    }, (response) => {
+                        if (response.error) {
+                            reject(new Error(response.error));
+                        } else {
+                            resolve(response);
+                        }
+                    });
+                });
+
+                consumer = await transport.consume({
+                    id: consumerInfo.id,
+                    producerId: consumerInfo.producerId,
+                    kind: consumerInfo.kind,
+                    rtpParameters: consumerInfo.rtpParameters
+                });
+
+                selectedLayer = consumerInfo.selectedLayer;
+                updateLayerInfo(selectedLayer);
+
+                const stream = new MediaStream();
+                stream.addTrack(consumer.track);
+                remoteVideo.srcObject = stream;
+
+                // Resume consumer
+                await new Promise((resolve, reject) => {
+                    socket.emit('resume-consumer', (response) => {
+                        if (response.error) {
+                            reject(new Error(response.error));
+                        } else {
+                            resolve();
+                        }
+                    });
+                });
+
+                updateStatus('Receiving AV1 L1T3 Stream', true);
+                startStatsMonitoring();
+
+                console.log('Consumer created and resumed:', consumer.id);
+            } catch (error) {
+                console.error('Error consuming stream:', error);
+                updateStatus('Error consuming: ' + error.message, false);
+            }
+        }
+
+        // Leave stream
+        function leaveStream() {
+            if (consumer) {
+                consumer.close();
+                consumer = null;
+            }
+
+            if (transport) {
+                transport.close();
+                transport = null;
+            }
+
+            remoteVideo.srcObject = null;
+            updateStatus('Disconnected', false);
+            updateLayerInfo(null);
+            
+            joinBtn.disabled = false;
+            leaveBtn.disabled = true;
+
+            stopStatsMonitoring();
+        }
+
+        // Update status display
+        function updateStatus(message, connected) {
+            statusDiv.textContent = `Status: ${message}`;
+            if (message.includes('Waiting')) {
+                statusDiv.className = 'status waiting';
+            } else {
+                statusDiv.className = `status ${connected ? 'connected' : 'disconnected'}`;
+            }
+        }
+
+        // Update layer information
+        function updateLayerInfo(layer) {
+            if (layer) {
+                currentLayerSpan.textContent = `Spatial: ${layer.spatialLayer}, Temporal: ${layer.temporalLayer}`;
+                layerInfoDiv.style.display = 'block';
+            } else {
+                layerInfoDiv.style.display = 'none';
+            }
+        }
+
+        // Stats monitoring
+        let statsInterval;
+
+        function startStatsMonitoring() {
+            statsInterval = setInterval(async () => {
+                try {
+                    const response = await new Promise((resolve) => {
+                        socket.emit('get-stats', resolve);
+                    });
+
+                    if (response.stats) {
+                        displayStats(response.stats);
+                    }
+                } catch (error) {
+                    console.error('Error getting stats:', error);
+                }
+            }, 2000);
+        }
+
+        function stopStatsMonitoring() {
+            if (statsInterval) {
+                clearInterval(statsInterval);
+                statsInterval = null;
+            }
+            statsDiv.innerHTML = 'No stats available';
+        }
+
+        function displayStats(stats) {
+            let statsHtml = '';
+            
+            if (stats.consumer) {
+                const videoStats = stats.consumer.find(s => s.type === 'inbound-rtp' && s.kind === 'video');
+                if (videoStats) {
+                    statsHtml += `
+                        <strong>Video Reception:</strong><br>
+                        Bytes Received: ${videoStats.bytesReceived || 0}<br>
+                        Packets Received: ${videoStats.packetsReceived || 0}<br>
+                        Packets Lost: ${videoStats.packetsLost || 0}<br>
+                        Bitrate: ${Math.round((videoStats.bytesReceived * 8) / 1000) || 0} kbps<br>
+                    `;
+                }
+            }
+            
+            if (stats.selectedLayer) {
+                statsHtml += `
+                    <br><strong>Layer Info:</strong><br>
+                    Spatial Layer: ${stats.selectedLayer.spatialLayer}<br>
+                    Temporal Layer: ${stats.selectedLayer.temporalLayer}<br>
+                    Codec: AV1 L1T3
+                `;
+            }
+            
+            statsDiv.innerHTML = statsHtml || 'No stats available';
+        }
+
+        // Event listeners
+        joinBtn.addEventListener('click', joinStream);
+        leaveBtn.addEventListener('click', leaveStream);
+
+        // Socket events
+        socket.on('connect', () => {
+            console.log('Connected to server');
+        });
+
+        socket.on('disconnect', () => {
+            console.log('Disconnected from server');
+            updateStatus('Disconnected from server', false);
+        });
+
+        socket.on('stream-available', (data) => {
+            console.log('Stream available:', data);
+            if (transport && !consumer) {
+                consumeStream();
+            }
+        });
+
+        socket.on('stream-ended', () => {
+            console.log('Stream ended');
+            updateStatus('Stream ended', false);
+            if (consumer) {
+                consumer.close();
+                consumer = null;
+                remoteVideo.srcObject = null;
+            }
+        });
+
+        socket.on('producer-closed', () => {
+            console.log('Producer closed');
+            updateStatus('Stream ended', false);
+            if (consumer) {
+                consumer.close();
+                consumer = null;
+                remoteVideo.srcObject = null;
+            }
+        });
+
+        // Initialize on page load
+        window.addEventListener('load', () => {
+            console.log('Receiver page loaded');
+        });
+    </script>
+    <script src="https://unpkg.com/mediasoup-client@3/build/mediasoup-client.js"></script>
+</body>
+</html>
